@@ -1,0 +1,31 @@
+{
+  "sources": {
+    "pystan2": {"repository": "ahartikainen/pystan2", "branch": "restructure"},
+    "httpstan": {"repository": "ahartikainen/httpstan", "branch": "support/windows"},
+    "pystan3": {"repository": "stan-dev/pystan", "branch": "main"},
+    "cmdstan": {"repository": "ahartikainen/cmdstan", "branch": "feature/windows-portable-toolchain"},
+    "posteriordb": {"repository": "stan-dev/posteriordb", "branch": "master"}
+  },
+  "runners": ["ubuntu-24.04", "windows-2022", "macos-15-intel"],
+  "engines": ["pystan2", "httpstan", "cmdstan"],
+  "python": "3.12",
+  "windows_profile": "official",
+  "build_jobs": 2,
+  "chains": 4,
+  "adapt_delta": 0.9,
+  "max_treedepth": 10,
+  "seed": 4711,
+  "max_parameters": 4000,
+  "timeout_minutes": 35,
+  "shard_budget_minutes": 210,
+  "shard_size": 4,
+  "profiles": {
+    "smoke": {"warmup": 500, "draws": 500, "limit": 3, "reference_only": true},
+    "standard": {"warmup": 1000, "draws": 1000, "limit": 30, "reference_only": true},
+    "full": {"warmup": 1000, "draws": 1000, "limit": null, "reference_only": false}
+  },
+  "smoke_cases": ["eight_schools-eight_schools_noncentered", "eight_schools-eight_schools_centered"],
+  "thresholds": {"rhat": 1.01, "ess": 400, "bfmi": 0.3, "alpha": 0.01, "mean_effect": 0.1, "sd_effect": 0.15, "quantile_effect": 0.25, "treedepth_fraction": 0.01},
+  "exclude": {},
+  "case_overrides": {}
+}

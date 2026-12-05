@@ -1,0 +1,14 @@
+[project]
+name = "stan-posterior-benchmark"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["numpy>=2,<3", "scipy>=1.14,<2", "pandas>=2.2,<3", "arviz>=1.1,<2", "psutil>=6,<8"]
+[project.optional-dependencies]
+test = ["pytest>=8,<10", "pyyaml>=6,<7"]
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+[tool.setuptools.packages.find]
+include = ["stanbench*"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]

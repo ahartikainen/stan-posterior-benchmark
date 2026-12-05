@@ -1,0 +1,8 @@
+# Explicit versions for the analysis environment; update intentionally.
+numpy==2.3.5
+scipy==1.17.0
+pandas==2.2.3
+arviz==1.1.0
+psutil==7.2.2
+pytest==9.0.2
+PyYAML==6.0.3
