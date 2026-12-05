@@ -154,6 +154,10 @@ def main():
             report.append({"case": task["case"], "parameters": len(reference), "shape": list(next(iter(reference.values())).shape)})
         plan["reference_validation"] = report
         plan["preflight_matrix"] = [{"runner": r, "engine": "paired", "shard": 0, "job_id": f"{r}-preflight"} for r in config["runners"]]
+    from .stanc_lock import lock_release
+
+    if "cmdstan" in plan["engines"]:
+        plan["cmdstan_stanc"] = lock_release(config.get("cmdstan_stanc_tag", "nightly"), work)
     write_json(work / "plan.json", plan)
     gh_output("matrix", {"include": plan["matrix"]})
     print(f'{len(plan["matrix"])} jobs; {sum(map(len, plan["shards"]))} tasks per engine/OS')

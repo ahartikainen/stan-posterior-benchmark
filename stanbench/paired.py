@@ -138,6 +138,7 @@ def setup_one(plan_path, plan, engine, work, output, timeout):
             setup["import_samples_s"] = samples
     except Exception as exc:
         setup.update(setup_status="fail", setup_error=f"{type(exc).__name__}: {exc}"[-16000:])
+        print(f"Backend setup failed: {engine}\n{setup['setup_error']}", flush=True)
     finally:
         setup["setup_s"] = time.monotonic() - started
         for path in logs.glob("*.log"):

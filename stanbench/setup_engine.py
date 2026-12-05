@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from .common import checkout, git, read_json, run, sha256, write_json
+from .stanc_lock import install_locked_stanc, verify_asset
 
 
 def version_command(cmd, env=None):
@@ -46,7 +47,7 @@ def compiler_info(env):
     return {"compiler": cxx, "compiler_version": version_command([cxx, "--version"], env)}
 
 
-def prepare_engine(plan, engine, work, jobs, env):
+def prepare_engine(plan, engine, work, jobs, env, plan_directory=None):
     """Return metadata and environment. Only this engine is installed."""
     work = Path(work).resolve()
     py = sys.executable
@@ -132,10 +133,13 @@ def prepare_engine(plan, engine, work, jobs, env):
         install_s = time.perf_counter() - start
         start = time.perf_counter()
         version = make_var(source / "makefile", "CMDSTAN_VERSION")
-        # Deliberately pin the release tag; never silently use the moving nightly.
-        if not version or not re.fullmatch(r"\d+\.\d+\.\d+", version):
-            raise RuntimeError("Set an explicit stanc release tag for a non-release CmdStan version")
-        stanc_tag = "v" + version
+        # The source branch uses development headers. Its tested nightly tag
+        # must not be inferred from CMDSTAN_VERSION (the last release number).
+        if plan_directory is None:
+            raise RuntimeError("CmdStan setup requires the immutable plan directory")
+        stanc_tag, locked_asset = install_locked_stanc(plan, plan_directory, source)
+        for name in ("STANC3", "STANC3_TEST_BIN_URL"):
+            env.pop(name, None)
         env.update(BENCH_CMDSTAN_HOME=str(source), STANC3_VERSION=stanc_tag,
                    BENCH_CMDSTAN_TOOLCHAIN=plan["windows_profile"])
         if win:
@@ -145,6 +149,7 @@ def prepare_engine(plan, engine, work, jobs, env):
             run([py, "scripts/windows_build.py", "build", "--compiler", "clang-cl", "--toolchain", plan["windows_profile"], "--stanc-version", stanc_tag, "-j", str(jobs)], cwd=source, env=env, timeout=7200)
         else:
             run(["make", f"-j{jobs}", f'CXX={env["CXX"]}', f"STANC3_VERSION={stanc_tag}", "build"], cwd=source, env=env, timeout=7200)
+        verify_asset(source / "bin" / f"stanc{exe}", locked_asset)
         if plan.get("paired"):
             if win:
                 # Native helper follows the fork's tested example target convention.
@@ -160,7 +165,9 @@ def prepare_engine(plan, engine, work, jobs, env):
             run([example / f"bernoulli{exe}", "sample", "num_samples=100", "num_warmup=100", "data", f"file={example / 'bernoulli.data.json'}", "random", "seed=12345", "id=1", "output", f"file={chain}", "refresh=0"], cwd=source, env=env, timeout=120)
             if not chain.is_file():
                 raise RuntimeError("Native CmdStan example did not produce draws")
-        details.update(package_version=version, stan_version=header_version(source / "stan/src/stan/version.hpp", "STAN"),
+        verify_asset(source / "bin" / f"stanc{exe}", locked_asset)
+        details.update(stanc_release_tag=stanc_tag, stanc_asset_id=locked_asset["id"],
+                       package_version=version, stan_version=header_version(source / "stan/src/stan/version.hpp", "STAN"),
                        math_version=header_version(source / "stan/lib/stan_math/stan/math/version.hpp", "STAN_MATH"),
                        stan_sha=git("rev-parse", "HEAD", cwd=source / "stan"),
                        math_sha=git("rev-parse", "HEAD", cwd=source / "stan/lib/stan_math"),
@@ -203,7 +210,8 @@ def main():
     started = time.perf_counter()
     try:
         plan = read_json(args.plan)
-        details = prepare_engine(plan, args.engine, args.work, plan.get("build_jobs", 2), env)
+        details = prepare_engine(plan, args.engine, args.work, plan.get("build_jobs", 2), env,
+                                 Path(args.plan).resolve().parent)
         write_json(args.output, {"ok": True, "details": details, "setup_s": time.perf_counter()-started,
                                  "environment": {k: v for k, v in env.items() if os.environ.get(k) != v},
                                  "removed_environment": sorted(set(os.environ) - set(env))})

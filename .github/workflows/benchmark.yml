@@ -58,6 +58,7 @@ jobs:
       - name: Lock sources and plan shards
         if: steps.existing.outputs.found == 'false'
         env:
+          GH_TOKEN: ${{ github.token }}
           PROFILE: ${{ inputs.profile }}
           REPEATS: ${{ inputs.repeats }}
           CASE_FILTER: ${{ inputs.case_filter }}
@@ -71,7 +72,9 @@ jobs:
         if: steps.existing.outputs.found == 'false'
         with:
           name: plan-${{ github.run_id }}
-          path: work/plan.json
+          path: |
+            work/plan.json
+            work/cmdstan-stanc/
           if-no-files-found: error
           retention-days: 90
       - name: Expose the locked matrix and artifact ID
@@ -109,6 +112,7 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+          vsversion: '2022'
       - name: Enable Windows long paths
         if: runner.os == 'Windows'
         run: git config --global core.longpaths true

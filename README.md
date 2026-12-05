@@ -8,6 +8,14 @@ PyStan 3/httpstan and the rewritten PyStan 2, using PosteriorDB and ArviZ.
 ## Sources
 
 The planner resolves every branch to an immutable commit before starting work.
+CmdStan uses `cmdstan_stanc_tag` (currently `nightly`) because this development
+branch requires newer compiler-generated methods than the numbered 2.40.0
+release provides. The planner locks the actual x64 Linux, Windows and universal
+macOS compiler binaries in the same immutable plan artifact, records their
+release/asset IDs and SHA-256 digests, and checks that the release did not
+change during download. Each runner verifies and uses its local locked binary;
+a retry uses the original bytes, not whatever nightly is available later.
+The native Bernoulli and adapter preflight still determine compatibility.
 
 | Component | Repository | Branch |
 |---|---|---|
@@ -47,7 +55,9 @@ at plan time; a missing, invalid or oversized reference stops the plan.
 
 ## Experiment design
 
-- Ubuntu 24.04, Windows Server 2025 and Intel macOS; Python 3.12.
+- Ubuntu 24.04, Windows Server 2022 (Visual Studio 2022) and Intel macOS; Python 3.12.
+  The current Python-interface forks discover VS 2022 only. Do not select the
+  VS 2026 image until both forks support it.
 - Five shards per OS by default: 15 benchmark jobs, not 234. All repetitions of
   a case stay together. The planner balances estimated cost; 10 is a target
   rather than a hard limit on cases per shard.
