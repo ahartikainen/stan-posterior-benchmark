@@ -14,6 +14,8 @@ from stanbench.supervisor import empty_result
 
 
 CONFIG = a.read_json(Path(__file__).parents[1] / 'config.json')
+CONFIG['paired'] = False
+CONFIG['profiles']['full'].update(limit=None, reference_only=False)
 RUN = '12345'
 REPO = 'example/stan-posterior-benchmark'
 SHA = 'a' * 40

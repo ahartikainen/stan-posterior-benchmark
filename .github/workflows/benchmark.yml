@@ -8,26 +8,26 @@ on:
         options: [smoke, standard, full]
         default: smoke
       repeats:
-        description: Independent replicate count
+        description: Independent sampling repetitions
         type: number
-        default: 1
+        default: 3
       case_filter:
         description: Optional glob overriding profile selection (e.g. eight_schools-*)
         type: string
         default: ''
       shard_size:
-        description: Target tasks per job (matrix capped at 240 jobs)
+        description: Target distinct cases per same-runner shard (10 = 15 jobs)
         type: number
-        default: 4
+        default: 10
       windows_profile:
         description: Native Windows toolchain
         type: choice
-        options: [official, portable]
+        options: [official]
         default: official
       publish:
         description: Deploy the generated docs directory to GitHub Pages
         type: boolean
-        default: true
+        default: false
 permissions:
   contents: read
   actions: read
@@ -40,6 +40,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      preflight_matrix: ${{ steps.plan.outputs.preflight_matrix }}
       plan_artifact_id: ${{ steps.plan.outputs.artifact_id }}
     steps:
       - uses: actions/checkout@v4
@@ -48,7 +49,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install requests==2.32.5
+      - run: python -m pip install -r requirements-ci.txt
       - name: Reuse the locked plan if this is a rerun
         id: existing
         env:
@@ -78,9 +79,15 @@ jobs:
         env:
           PLAN_ARTIFACT_ID: ${{ steps.existing.outputs.artifact_id || steps.upload.outputs.artifact-id }}
         run: python -m stanbench.artifacts plan-output
+  preflight:
+    needs: plan
+    uses: ./.github/workflows/preflight.yml
+    with:
+      matrix: ${{ needs.plan.outputs.preflight_matrix }}
+      plan_artifact_id: ${{ needs.plan.outputs.plan_artifact_id }}
   benchmark:
     name: ${{ matrix.job_id }}
-    needs: plan
+    needs: [plan, preflight]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
@@ -113,12 +120,11 @@ jobs:
           PLAN_ARTIFACT_ID: ${{ needs.plan.outputs.plan_artifact_id }}
         shell: bash
         run: python -m stanbench.artifacts fetch-plan --artifact-id "$PLAN_ARTIFACT_ID"
-      - name: Build backend and benchmark isolated model processes
+      - name: Build all three backends and benchmark sequentially
         env:
           JOB_ID: ${{ matrix.job_id }}
-          BENCH_ACCEPT_MSVC_LICENSE: ${{ vars.BENCH_ACCEPT_MSVC_LICENSE }}
         shell: bash
-        run: python -m stanbench.supervisor --plan work/plan.json --job "$JOB_ID" --work work/shard --output results/shard
+        run: python -m stanbench.paired --plan work/plan.json --job "$JOB_ID" --work "$RUNNER_TEMP/stanbench" --output results/shard
       - name: Check shard infrastructure (model failures remain data)
         env:
           JOB_ID: ${{ matrix.job_id }}
@@ -132,9 +138,18 @@ jobs:
           path: results/shard/
           if-no-files-found: error
           retention-days: 90
+      - name: Preserve raw draws separately (not published)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: draws-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.job_id }}
+          path: results/draws/
+          if-no-files-found: ignore
+          retention-days: 30
+          compression-level: 0
   aggregate:
-    needs: [plan, benchmark]
-    if: ${{ always() && needs.plan.result == 'success' && !cancelled() }}
+    needs: [plan, preflight, benchmark]
+    if: ${{ always() && needs.plan.result == 'success' && needs.preflight.result == 'success' && !cancelled() }}
     permissions:
       contents: read
       actions: read

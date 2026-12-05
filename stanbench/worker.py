@@ -62,12 +62,30 @@ def execute(task, plan, engine, db, folder, result_path):
         else:
             adapter = timed("import", ENGINES[engine])
         timed("compile", lambda: adapter.compile(source, data, task, folder))
+        if task.get("reuse_model"):
+            # This is a cache-eligible construction call, not a measured native cache hit.
+            r["timings"]["cached_build_s"] = r["timings"].pop("compile_s")
         r["compile_status"] = "pass"
         r["timings"].update(timed("sample", lambda: adapter.sample(data, task, folder)))
         r["sampling_status"] = "pass"
         draws = timed("extract", lambda: adapter.extract(task))
+        if plan.get("save_draws") and not task.get("preflight"):
+            try:
+                import numpy as np
+                # Safe npz: numeric arrays only, names stored separately.
+                names = sorted(draws)
+                if sum(draws[n].nbytes for n in names) <= plan["max_draw_bytes"]:
+                    np.savez_compressed(folder / "draws.npz", draws=np.stack([draws[n] for n in names], axis=-1))
+                    write_json(folder / "draw_names.json", names)
+                    r["raw_draws_status"] = "saved"
+                else:
+                    r["raw_draws_status"] = "size_limit"
+            except (OSError, ValueError):
+                traceback.print_exc()
+                r["raw_draws_status"] = "error"
         r["timings"]["inference_s"] = sum(r["timings"].get(k) or 0 for k in ("sample_s", "extract_s"))
-        r["timings"]["pipeline_s"] = sum(r["timings"].get(k) or 0 for k in ("import_s", "compile_s", "sample_s", "extract_s"))
+        r["timings"]["pipeline_s"] = sum(r["timings"].get(k) or 0 for k in ("import_s", "compile_s", "cached_build_s", "sample_s", "extract_s"))
+        r["timings"]["cached_pipeline_s" if task.get("reuse_model") else "cold_pipeline_s"] = r["timings"]["pipeline_s"]
         # Import numerical analysis only after timing the backend and extraction.
         def analysis():
             from .accuracy import analyze
@@ -92,6 +110,9 @@ def execute(task, plan, engine, db, folder, result_path):
         params = analysis_result.pop("parameters")
         write_json(folder / "parameters.json", params)
         r.update(analysis_result)
+        if "n_leapfrog__" in draws:
+            import numpy as np
+            r["leapfrog_total"] = float(np.sum(draws["n_leapfrog__"]))
         ess = r["diagnostics"].get("ess_bulk_min")
         infer = r["timings"]["sample_s"]
         r["ess_bulk_min_per_s"] = ess/infer if ess is not None and infer > 0 else None

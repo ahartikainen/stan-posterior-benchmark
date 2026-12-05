@@ -66,7 +66,7 @@ class HttpStan:
     def sample(self, data, task, folder):
         s = task["settings"]
         self.fit = self.model.sample(num_chains=s["chains"], num_warmup=s["warmup"], num_samples=s["draws"],
-                                     delta=s["adapt_delta"], max_depth=s["max_treedepth"], save_warmup=False, refresh=100)
+                                     delta=s["adapt_delta"], max_depth=s["max_treedepth"], save_warmup=False, refresh=0)
         return {}
 
     def extract(self, task):
@@ -113,19 +113,29 @@ class CmdStan:
         self.win = os.name == "nt"
 
     def compile(self, source, data, task, folder):
-        target = folder / "model.stan"
-        shutil.copyfile(source, target)
+        # Use a unique relative Make target inside the native tree, like its tested examples.
+        # Avoid a bare `model` target and do not pass include flags unless needed.
+        if task.get("paired"):
+            target = self.root / "benchmark_models" / folder.name / "bench_model.stan"
+            target.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            target = folder / "model.stan"
+        if not task.get("reuse_model"):
+            shutil.copyfile(source, target)
         self.exe = target.with_suffix(".exe" if self.win else "")
         self.dat = folder / "data.json"
         write_json(self.dat, data)
         jobs = task["settings"]["build_jobs"]
+        if task.get("reuse_model") and self.exe.is_file():
+            return
+        includes = [f"--include-paths={source.parent}"] if re.search(r"(?m)^\s*#include\b", source.read_text(encoding="utf-8")) else []
         if self.win:
-            cmd = [sys.executable, "scripts/windows_build.py", "model", str(target), "--compiler", "clang-cl",
+            cmd = [sys.executable, "scripts/windows_build.py", "model", str(target.relative_to(self.root)) if task.get("paired") else str(target), "--compiler", "clang-cl",
                    "--toolchain", os.environ["BENCH_CMDSTAN_TOOLCHAIN"], "--stanc-version", os.environ["STANC3_VERSION"],
-                   f"--stanc-flag=--include-paths={source.parent}", "-j", str(jobs)]
+                   *[f"--stanc-flag={flag}" for flag in includes], "-j", str(jobs)]
         else:
             cmd = ["make", f"-j{jobs}", f'CXX={os.environ["CXX"]}', f'STANC3_VERSION={os.environ["STANC3_VERSION"]}',
-                   f"STANCFLAGS=--include-paths={source.parent}", str(self.exe)]
+                   *[f"STANCFLAGS={flag}" for flag in includes], self.exe.relative_to(self.root).as_posix() if task.get("paired") else str(self.exe)]
         run(cmd, cwd=self.root)
         if not self.exe.is_file():
             raise RuntimeError("Missing model executable after compilation")

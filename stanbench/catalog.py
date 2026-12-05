@@ -30,6 +30,11 @@ def canonical(name):
     return f"{match[1]}[{','.join(match[2][1:].split('.'))}]" if match else name
 
 
+def reference_path(root, name):
+    """PosteriorDB nests the actual reference archives under draws/draws."""
+    return database_root(root) / "reference_posteriors" / "draws" / "draws" / f"{name}.json.zip"
+
+
 def discover(root):
     root = database_root(root)
     if not (root / "posteriors").is_dir():
@@ -41,7 +46,7 @@ def discover(root):
         code = root / "models" / "stan" / f"{model}.stan"
         dat = root / "data" / "data" / f"{data}.json.zip"
         ref = info.get("reference_posterior_name")
-        ref_path = root / "reference_posteriors" / "draws" / f"{ref}.json.zip"
+        ref_path = reference_path(root, ref)
         dims = info.get("dimensions", info.get("dimension", {})) or {}
         dimension = sum(v for v in dims.values() if isinstance(v, int)) if isinstance(dims, dict) else None
         cases.append({"case": p.stem, "model": model, "dataset": data, "reference": ref,
@@ -74,7 +79,7 @@ def load_reference(root, case):
 
     if not case["has_reference"]:
         return {}
-    path = database_root(root) / "reference_posteriors" / "draws" / f'{case["reference"]}.json.zip'
+    path = reference_path(root, case["reference"])
     if sha256(path) != case["reference_sha256"]:
         raise ValueError("Reference hash mismatch")
     value = zipped_json(path, case["reference"])
@@ -95,4 +100,7 @@ def load_reference(root, case):
         raise ValueError("Reference arrays must have (chain, draw) shape")
     if len({a.shape for a in out.values()}) != 1:
         raise ValueError("Reference shapes differ")
-    return {k: a for k, a in out.items() if not k.endswith("__")}
+    out = {k: a for k, a in out.items() if not k.endswith("__")}
+    if not out or any(not np.isfinite(a).all() for a in out.values()):
+        raise ValueError("Empty or nonfinite reference draws")
+    return out

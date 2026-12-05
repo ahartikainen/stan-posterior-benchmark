@@ -154,7 +154,7 @@ def run_shard(plan_path, job_id, work, output):
         for task in tasks:
             paths.append(f'/posterior_database/data/data/{task["dataset"]}.json.zip')
             if task["has_reference"]:
-                paths.append(f'/posterior_database/reference_posteriors/draws/{task["reference"]}.json.zip')
+                paths.append(f'/posterior_database/reference_posteriors/draws/draws/{task["reference"]}.json.zip')
         checkout(plan["sources"]["posteriordb"], db, sparse=sorted(set(paths)))
         setup_proc = supervised([sys.executable, "-m", "stanbench.setup_engine", "--plan", plan_path,
                                  "--engine", engine, "--work", work, "--output", setup_file], setup_log, 120*60, env)

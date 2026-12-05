@@ -273,6 +273,8 @@ def collect(api, run_id, repo, cutoff, base):
     plan = read_json(plan_path)
     jobs = validate_plan(plan, run_id, repo, sha, cutoff)
     selected, missing = select_results(items, plan, cutoff)
+    if plan.get("paired") and not selected:
+        raise RuntimeError("No paired benchmark shards; native preflight may have failed")
     results = base / 'artifacts'
     results.mkdir()
     report = []
@@ -312,11 +314,17 @@ def check_shard(plan_path, job_id, folder):
     folder = Path(folder)
     actual = read_json(folder / 'job.json')
     tasks = plan['shards'][job['shard']]
-    expected = {t['task_id'] for t in tasks}
+    expected = ({f"{t['task_id']}-{e}" for t in tasks for e in plan['engines']}
+                if plan.get('paired') else {t['task_id'] for t in tasks})
     received = {p.parent.name for p in (folder / 'tasks').glob('*/result.json')}
     if (actual.get('setup_status') != 'pass' or not actual.get('finished_at')
-            or actual.get('tasks_completed') != len(tasks) or received != expected):
+            or actual.get('tasks_completed') != len(expected) or received != expected):
         raise RuntimeError(f'{job_id}: setup failed or shard incomplete; see preserved artifact')
+    if plan.get("paired"):
+        for path in (folder / "tasks").glob("*/result.json"):
+            r = read_json(path)
+            if r.get("status") in ("supervisor_error", "budget_exceeded") or r.get("runner_session_id") != actual.get("runner_session_id"):
+                raise RuntimeError(f"{job_id}: runner infrastructure failure in {path.parent.name}")
 
 
 def check_results(directory):
@@ -376,7 +384,7 @@ def main():
     if args.command == 'plan-output':
         plan = read_json(args.plan)
         validate_plan(plan, os.environ['GITHUB_RUN_ID'], repo, os.environ['GITHUB_SHA'], os.environ['GITHUB_RUN_ATTEMPT'])
-        output(matrix=json.dumps({'include': plan['matrix']}, separators=(',', ':')), artifact_id=positive(os.environ['PLAN_ARTIFACT_ID']))
+        output(matrix=json.dumps({'include': plan['matrix']}, separators=(',', ':')), preflight_matrix=json.dumps({'include': plan.get('preflight_matrix', [])}, separators=(',', ':')), artifact_id=positive(os.environ['PLAN_ARTIFACT_ID']))
         return
     api = Artifacts(repo, os.environ['GH_TOKEN'])
     if args.command == 'collect':

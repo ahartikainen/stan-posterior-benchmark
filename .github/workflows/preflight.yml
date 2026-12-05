@@ -1,0 +1,59 @@
+name: Native benchmark preflight
+on:
+  workflow_call:
+    inputs:
+      matrix:
+        type: string
+        required: true
+      plan_artifact_id:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    name: ${{ matrix.job_id }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+      - name: Activate shared Windows SDK
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Enable Windows long paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - run: python -m pip install -r requirements-ci.txt
+      - name: Fetch the exact locked benchmark plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_ARTIFACT_ID: ${{ inputs.plan_artifact_id }}
+        shell: bash
+        run: python -m stanbench.artifacts fetch-plan --artifact-id "$PLAN_ARTIFACT_ID"
+      - name: Test native toolchains and actual adapters on the same runner
+        env:
+          JOB_ID: ${{ matrix.job_id }}
+        shell: bash
+        run: python -m stanbench.paired --plan work/plan.json --job "$JOB_ID" --work "$RUNNER_TEMP/stanbench" --output results/preflight --preflight
+      - name: Preserve readiness diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: preflight-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.job_id }}
+          path: results/preflight/
+          retention-days: 90
+          if-no-files-found: error

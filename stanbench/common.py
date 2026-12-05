@@ -74,6 +74,9 @@ def checkout(spec, path, *, submodules=False, sparse=None):
         git("remote", "add", "origin", spec["url"], cwd=path)
     if git("remote", "get-url", "origin", cwd=path) != spec["url"]:
         raise ValueError(f"Unexpected remote in {path}")
+    # Disable platform-dependent EOL conversion before populating the worktree.
+    git("config", "core.autocrlf", "false", cwd=path)
+    git("config", "core.eol", "lf", cwd=path)
     if sparse:
         git("config", "remote.origin.promisor", "true", cwd=path)
         git("config", "remote.origin.partialclonefilter", "blob:none", cwd=path)

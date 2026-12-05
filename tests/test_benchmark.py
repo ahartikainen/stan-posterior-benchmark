@@ -15,6 +15,7 @@ from stanbench.supervisor import supervised
 from stanbench.worker import execute
 
 CONFIG = read_json(Path(__file__).parents[1] / 'config.json')
+CONFIG['paired'] = False
 THRESHOLDS = CONFIG['thresholds']
 
 
@@ -37,7 +38,7 @@ def fixture_db(tmp_path):
     (root / 'models/stan/model.stan').write_text('parameters { real theta; } model { theta ~ normal(0, 1); }')
     zip_json(root / 'data/data/data.json.zip', {'N': 1})
     arr = iid(123, 1000)['theta[1]']
-    zip_json(root / 'reference_posteriors/draws/shared.json.zip', [{'theta[1]': x.tolist()} for x in arr])
+    zip_json(root / 'reference_posteriors/draws/draws/shared.json.zip', [{'theta[1]': x.tolist()} for x in arr])
     for case in ['fixture-centered', 'fixture-noncentered']:
         write_json(root / f'posteriors/{case}.json', {'model_name':'model','data_name':'data','reference_posterior_name':'shared','dimensions':{'theta':1}})
     write_json(root / 'posteriors/no-ref.json', {'model_name':'model','data_name':'data'})

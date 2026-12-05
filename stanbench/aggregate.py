@@ -17,7 +17,7 @@ from .supervisor import empty_result
 
 
 OK = {"pass", "accuracy_warning", "diagnostic_warning", "accuracy_mismatch", "no_reference", "partial", "reference_error"}
-TIMES = ("import_s", "compile_s", "sample_s", "extract_s", "inference_s", "pipeline_s", "analysis_s", "data_s", "warmup_chain_max_s", "sampling_chain_max_s")
+TIMES = ("import_s", "compile_s", "sample_s", "extract_s", "inference_s", "pipeline_s", "analysis_s", "data_s", "warmup_chain_max_s", "sampling_chain_max_s", "cached_build_s", "cold_pipeline_s", "cached_pipeline_s")
 ORDER = {"pass": 0, "no_reference": 1, "partial": 2, "accuracy_warning": 3, "diagnostic_warning": 4, "reference_error": 5, "accuracy_mismatch": 6}
 
 
@@ -69,6 +69,11 @@ def stat_row(r, job, plan):
     d, a = r.get("diagnostics", {}), r.get("accuracy", {})
     return {"run_id": plan["run_id"], "run_attempt": plan["run_attempt"], "run_date_utc": plan["started_at"],
             **{k: r.get(k) for k in ("case", "model", "dataset", "reference", "task_id", "repeat", "seed", "engine", "runner", "job_id", "status", "stage", "compile_status", "sampling_status", "finished_at")},
+            "runner_session_id": r.get("runner_session_id"), "execution_attempt": r.get("execution_attempt") or job.get("artifact_run_attempt"),
+            "execution_order": r.get("execution_order"), "build_mode": r.get("build_mode"), "raw_draws_status": r.get("raw_draws_status"),
+            "leapfrog_total": r.get("leapfrog_total"),
+            "sample_seconds_per_leapfrog": (r.get("timings", {}).get("sample_s") / r["leapfrog_total"] if valid(r.get("leapfrog_total")) and r["leapfrog_total"] > 0 and valid(r.get("timings", {}).get("sample_s")) else None),
+            "compiler_version": job.get("versions", {}).get("compiler_version"), "compiler_path": job.get("versions", {}).get("compiler_path"),
             "reason": classify(r), "error": r.get("error") or r.get("reference_error"),
             "setup_s": job.get("setup_s"), "source_sha": plan["sources"][r["engine"]]["sha"],
             "branch": plan["sources"][r["engine"]]["branch"], "posteriordb_sha": plan["sources"]["posteriordb"]["sha"],
@@ -92,7 +97,9 @@ def stat_row(r, job, plan):
 def reconcile(plan, artifacts):
     artifacts = Path(artifacts)
     jobs, results, errors = {}, {}, []
-    expected = {(j["job_id"], t["task_id"]): (j, t) for j in plan["matrix"] for t in plan["shards"][j["shard"]]}
+    expected = {(j["job_id"], t["task_id"], e): ({**j, "engine": e}, t)
+                for j in plan["matrix"] for t in plan["shards"][j["shard"]]
+                for e in (plan["engines"] if plan.get("paired") else [j["engine"]])}
     for path in sorted(artifacts.rglob("job.json")):
         try:
             job = read_json(path)
@@ -109,7 +116,7 @@ def reconcile(plan, artifacts):
         for f in sorted(path.parent.glob("tasks/*/result.json")):
             try:
                 r = read_json(f)
-                key = (job["job_id"], r["task_id"])
+                key = (job["job_id"], r["task_id"], r["engine"])
                 if key not in expected or key in results:
                     raise ValueError("Unknown or duplicate result")
                 j, task = expected[key]
@@ -118,6 +125,8 @@ def reconcile(plan, artifacts):
                         raise ValueError(f"Result mismatch: {name}")
                 if str(r.get("run_id")) != str(plan["run_id"]) or str(r.get("run_attempt")) != str(plan["run_attempt"]):
                     raise ValueError("Result run identity mismatch")
+                if plan.get("paired") and (not job.get("runner_session_id") or r.get("runner_session_id") != job["runner_session_id"] or str(r.get("execution_attempt")) != str(job.get("execution_attempt")) or (job.get("artifact_run_attempt") is not None and str(job["execution_attempt"]) != str(job["artifact_run_attempt"]))):
+                    raise ValueError("Runner session or execution attempt mismatch")
                 if r.get("settings") != task["settings"]:
                     raise ValueError("Settings mismatch")
                 pp = f.with_name("parameters.json")
@@ -135,7 +144,10 @@ def reconcile(plan, artifacts):
             r = empty_result(task, j["engine"], "missing", "Expected result not present; inspect Actions job", "artifact")
             r.update(runner=j["runner"], job_id=j["job_id"])
             params = []
-        out.append((r, params, jobs.get(j["job_id"], {})))
+        job = jobs.get(j["job_id"], {})
+        if plan.get("paired"):
+            job = {**job, **job.get("engine_setups", {}).get(j["engine"], {})}
+        out.append((r, params, job))
     return out, jobs, errors
 
 
@@ -152,16 +164,16 @@ def groups(rows):
     for (case, engine, runner), records in sorted(buckets.items()):
         compiled = [r for r in records if r["compile_status"] == "pass"]
         completed = [r for r in records if r["status"] in OK]
-        r = {"case": case, "model": records[0]["model"], "dataset": records[0]["dataset"], "engine": engine, "runner": runner,
-             "status": worst(r["status"] for r in records), "attempts": len(records), "compiled": len(compiled),
+        r = {"case": case, "model": records[0]["model"], "dataset": records[0]["dataset"], "engine": engine, "runner": runner, "runner_session_id": records[0].get("runner_session_id"), "cpu_model": records[0].get("cpu_model"),
+             "status": worst(r["status"] for r in records), "attempts": len(records), "compiled": len(compiled), "cold_compiles": sum(x.get("build_mode") == "cold" for x in compiled),
              "sampled": sum(x["sampling_status"] == "pass" for x in records), "completed": len(completed),
              "passed": sum(x["status"] == "pass" for x in records), "counts": dict(Counter(x["status"] for x in records)),
              "reason": "; ".join(sorted({x["reason"] for x in records if x["status"] != "pass"})) or "No flagged checks"}
         for k in TIMES:
             pool = compiled if k == "compile_s" else [x for x in records if x.get("compile_status") != "not_run"] if k == "import_s" else completed
             r[k] = med(x[k] for x in pool)
-        for k in ("ess_bulk_min_per_s", "peak_tree_rss_mib", "max_mean_effect", "max_sd_effect", "max_quantile_effect", "rhat_max", "ess_bulk_min", "ess_tail_min", "divergences", "bfmi_min"):
-            r[k] = med(x[k] for x in completed)
+        for k in ("ess_bulk_min_per_s", "peak_tree_rss_mib", "max_mean_effect", "max_sd_effect", "max_quantile_effect", "rhat_max", "ess_bulk_min", "ess_tail_min", "divergences", "bfmi_min", "leapfrog_total", "sample_seconds_per_leapfrog"):
+            r[k] = med(x.get(k) for x in completed)
         for k in ("compile_s", "sample_s", "inference_s", "pipeline_s"):
             vals = [x[k] for x in (compiled if k == "compile_s" else completed) if valid(x[k])]
             r[k+"_min"] = min(vals, default=None)
@@ -238,6 +250,40 @@ def annotate_context(rows, peer_rows):
         r["peer_mismatches"] = counters[(r["case"], r["repeat"], r["engine"], r["runner"])]
 
 
+def paired_speedups(rows):
+    """Median of ratios within same runner/session/model/repeat, not ratio of unrelated medians."""
+    buckets = defaultdict(list)
+    for r in rows:
+        if r.get("runner_session_id") and r.get("sampling_status") == "pass":
+            buckets[(r["runner_session_id"], r["job_id"], r["case"], r["repeat"], r.get("execution_attempt"))].append(r)
+    ratios = defaultdict(list)
+    for batch in buckets.values():
+        if len({r["engine"] for r in batch}) != len(batch):
+            raise ValueError("Duplicate engine in timing pair")
+        baseline = next((r for r in batch if r["engine"] == "cmdstan"), None)
+        if not baseline:
+            continue
+        for row in batch:
+            if row["engine"] == "cmdstan" or row.get("seed") != baseline.get("seed"):
+                continue
+            for phase in ("compile_s", "cached_build_s", "sample_s", "extract_s", "inference_s", "cold_pipeline_s", "cached_pipeline_s", "sample_seconds_per_leapfrog"):
+                a, b = baseline.get(phase), row.get(phase)
+                if not (valid(a) and valid(b) and a > 0 and b > 0):
+                    continue
+                key = (row["case"], row["runner"], row["engine"], phase, row["runner_session_id"])
+                ratios[(*key, "all")].append(a/b)
+                if row["status"] == baseline["status"] == "pass":
+                    ratios[(*key, "pass")].append(a/b)
+    return [{"case": k[0], "runner": k[1], "engine": k[2], "phase": k[3], "runner_session_id": k[4], "quality": k[5], "speedup": med(v), "pairs": len(v), "min_speedup": min(v), "max_speedup": max(v)} for k, v in sorted(ratios.items())]
+
+
+def speedup_summary(paired):
+    grouped = defaultdict(list)
+    for r in paired:
+        grouped[(r["runner"], r["engine"], r["phase"], r["quality"])].append(r["speedup"])
+    return [{"runner": k[0], "engine": k[1], "phase": k[2], "quality": k[3], "models": len(v), "geometric_mean_speedup": math.exp(statistics.mean(math.log(x) for x in v)), "median_speedup": med(v)} for k, v in sorted(grouped.items())]
+
+
 def aggregate(plan, artifacts, output):
     out = Path(output)
     out.mkdir(parents=True, exist_ok=True)
@@ -253,17 +299,17 @@ def aggregate(plan, artifacts, output):
     by_case = defaultdict(list)
     for r, params, j in entries:
         by_case[r["case"]].append((r, params, j))
-    row_by_key = {(r["job_id"], r["task_id"]): r for r in rows}
+    row_by_key = {(r["job_id"], r["task_id"], r["engine"]): r for r in rows}
     parameter_rows = []
     model_index = []
     from hashlib import sha256
     for case, values in sorted(by_case.items()):
         key = sha256(case.encode()).hexdigest()[:20]
-        model_rows = [row_by_key[(r["job_id"], r["task_id"])] for r, _, _ in values]
+        model_rows = [row_by_key[(r["job_id"], r["task_id"], r["engine"])] for r, _, _ in values]
         param_rows = []
         detail = []
         for r, params, j in values:
-            row = row_by_key[(r["job_id"], r["task_id"])]
+            row = row_by_key[(r["job_id"], r["task_id"], r["engine"])]
             detail.append({"result": row, "parameters": params, "log_tail": r.get("log_tail"), "accuracy": r.get("accuracy"), "diagnostics": r.get("diagnostics")})
             for p in params:
                 param_rows.append({"run_id": plan["run_id"], "run_attempt": plan["run_attempt"], "case": case,
@@ -280,9 +326,14 @@ def aggregate(plan, artifacts, output):
     metadata = {k: v for k, v in plan.items() if k not in ("matrix", "shards", "excluded")}
     metadata.update(finished_at=utc(), expected=len(rows), received=sum(r["status"] != "missing" for r in rows), models=len(model_index),
                     status_counts=dict(Counter(r["status"] for r in rows)), excluded_count=len(plan["excluded"]), artifact_errors=errors,
-                    jobs=job_rows, runners=list(dict.fromkeys(j["runner"] for j in plan["matrix"])), engines=list(dict.fromkeys(j["engine"] for j in plan["matrix"])) )
+                    jobs=job_rows, runners=list(dict.fromkeys(j["runner"] for j in plan["matrix"])), engines=plan["engines"] if plan.get("paired") else list(dict.fromkeys(j["engine"] for j in plan["matrix"])) )
     write_json(out / "metadata.json", metadata)
-    write_json(out / "overview.json", {"models": model_index, "groups": grouped})
+    paired = paired_speedups(rows) if plan.get("paired") else []
+    write_json(out / "overview.json", {"models": model_index, "groups": grouped, "paired_speedups": paired})
+    csv_file(out / "paired_speedups.csv", paired, fields=None if paired else ["case", "runner", "engine", "phase", "quality", "speedup", "pairs"])
+    csv_file(out / "paired_summary.csv", speedup_summary(paired), fields=None if paired else ["runner", "engine", "phase", "quality", "models", "geometric_mean_speedup"])
+    write_json(out / "runners.json", [{"job_id": j["job_id"], "runner_session_id": j.get("runner_session_id"), "machine": j.get("machine")} for j in job_rows])
+    write_json(out / "environments.json", [{"job_id": j["job_id"], "runner_session_id": j.get("runner_session_id"), "engines": j.get("engine_setups", {})} for j in job_rows])
     write_json(out / "plan.json", plan)
     csv_file(out / "results.csv", rows)
     csv_file(out / "model_summary.csv", grouped)
