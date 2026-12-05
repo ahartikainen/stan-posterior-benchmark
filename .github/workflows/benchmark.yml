@@ -30,6 +30,7 @@ on:
         default: true
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: stan-posterior-benchmark
   cancel-in-progress: false
@@ -39,6 +40,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      plan_artifact_id: ${{ steps.plan.outputs.artifact_id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,8 +48,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m pip install requests==2.32.5
+      - name: Reuse the locked plan if this is a rerun
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -m stanbench.artifacts restore-plan
       - name: Lock sources and plan shards
-        id: plan
+        if: steps.existing.outputs.found == 'false'
         env:
           PROFILE: ${{ inputs.profile }}
           REPEATS: ${{ inputs.repeats }}
@@ -58,11 +66,18 @@ jobs:
           python -m stanbench.plan --profile "$PROFILE" --repeats "$REPEATS"
           --filter "$CASE_FILTER" --shard-size "$SHARD_SIZE" --windows-profile "$WINDOWS_PROFILE"
       - uses: actions/upload-artifact@v4
+        id: upload
+        if: steps.existing.outputs.found == 'false'
         with:
-          name: plan-${{ github.run_id }}-${{ github.run_attempt }}
+          name: plan-${{ github.run_id }}
           path: work/plan.json
           if-no-files-found: error
           retention-days: 90
+      - name: Expose the locked matrix and artifact ID
+        id: plan
+        env:
+          PLAN_ARTIFACT_ID: ${{ steps.existing.outputs.artifact_id || steps.upload.outputs.artifact-id }}
+        run: python -m stanbench.artifacts plan-output
   benchmark:
     name: ${{ matrix.job_id }}
     needs: plan
@@ -90,91 +105,43 @@ jobs:
       - name: Enable Windows long paths
         if: runner.os == 'Windows'
         run: git config --global core.longpaths true
-      - uses: actions/download-artifact@v4
-        with:
-          name: plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: work
       - name: Install analysis dependencies
         run: python -m pip install -r requirements-ci.txt
+      - name: Download the immutable plan by artifact ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_ARTIFACT_ID: ${{ needs.plan.outputs.plan_artifact_id }}
+        shell: bash
+        run: python -m stanbench.artifacts fetch-plan --artifact-id "$PLAN_ARTIFACT_ID"
       - name: Build backend and benchmark isolated model processes
         env:
           JOB_ID: ${{ matrix.job_id }}
           BENCH_ACCEPT_MSVC_LICENSE: ${{ vars.BENCH_ACCEPT_MSVC_LICENSE }}
         shell: bash
         run: python -m stanbench.supervisor --plan work/plan.json --job "$JOB_ID" --work work/shard --output results/shard
+      - name: Check shard infrastructure (model failures remain data)
+        env:
+          JOB_ID: ${{ matrix.job_id }}
+        shell: bash
+        run: python -m stanbench.artifacts check-shard --job "$JOB_ID"
       - name: Preserve partial and complete results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: result-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.job_id }}
           path: results/shard/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 90
   aggregate:
     needs: [plan, benchmark]
     if: ${{ always() && needs.plan.result == 'success' && !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: requirements-ci.txt
-      - run: python -m pip install -r requirements-ci.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: work
-      - name: Download all available shard artifacts
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          pattern: result-${{ github.run_id }}-${{ github.run_attempt }}-*
-          path: artifacts
-          merge-multiple: false
-      - name: Reconcile planned and received results; compare all platforms
-        run: |
-          python -m stanbench.aggregate --plan work/plan.json --artifacts artifacts --output docs/data
-          cat docs/data/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: summary-${{ github.run_id }}-${{ github.run_attempt }}
-          path: docs/data/
-          retention-days: 90
-          if-no-files-found: error
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Vendor D3 locally (no runtime CDN)
-        run: |
-          npm install --ignore-scripts --no-audit --no-fund
-          npm run vendor
-          npm run check
-      - uses: actions/upload-artifact@v4
-        with:
-          name: site-${{ github.run_id }}-${{ github.run_attempt }}
-          path: docs/
-          retention-days: 90
-      - uses: actions/upload-pages-artifact@v3
-        if: ${{ inputs.publish && github.ref_name == github.event.repository.default_branch }}
-        with:
-          path: docs
-  publish:
-    needs: aggregate
-    if: ${{ inputs.publish && github.ref_name == github.event.repository.default_branch }}
-    runs-on: ubuntu-24.04
     permissions:
+      contents: read
+      actions: read
       pages: write
       id-token: write
-      contents: read
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy complete docs directory
-        id: deployment
-        uses: actions/deploy-pages@v4
+    uses: ./.github/workflows/aggregate-benchmark.yml
+    with:
+      run_id: ${{ github.run_id }}
+      attempt: ${{ fromJSON(github.run_attempt) }}
+      publish: ${{ inputs.publish }}

@@ -27,7 +27,11 @@ gh workflow run benchmark.yml -f profile=smoke -f repeats=1 -f publish=true
 gh workflow run benchmark.yml -f profile=standard -f case_filter='eight_schools-*' -f repeats=3 -f publish=false
 ```
 
-Use a new workflow dispatch or **Re-run all jobs** when retrying, not "Re-run failed jobs". Artifact names include the run attempt and the plan is locked per attempt; re-running failed jobs alone will not reuse the previous attempt's plan. Publishing replaces the latest Pages site; earlier CSVs, logs and site snapshots remain as Actions artifacts for 90 days (subject to repository retention policy). Publishing a filtered smoke run also replaces the last published site, so use `publish=false` for investigations. Source files live in `docs/`; the workflow generates `docs/data/` and deploys the entire directory via Pages Actions. Generated results are not automatically committed to Git history. Download the `site-*` artifact to preserve or commit a particular snapshot if desired.
+For runs started with the new artifact protocol, use **Re-run failed jobs** or rerun a specific failed shard. The immutable plan `plan-<run_id>` locks the source commits, seeds, settings and matrix for the lifetime of the run. Each shard uploads `result-<run_id>-<execution_attempt>-<job_id>`; aggregation downloads artifacts serially with pagination and rate-limit retries, choosing the newest available whole shard per job. A retry with an artifact replaces that entire shard, even if it is partial; a retry without an artifact leaves the earlier available shard selected. Missing tasks remain visible, and invalid artifacts block publication. `artifact-selection.json` and `jobs.csv` record the exact artifact and execution attempt selected. Model compilation/sampling/diagnostic failures remain benchmark data; failed setup or an incomplete shard also makes the GitHub job fail so it can be rerun.
+
+The permanent workflows are `ci.yml` (push/PR infrastructure tests), `benchmark.yml` (native benchmarking), and `aggregate-benchmark.yml` (shared aggregation and Pages publishing). To rebuild the site without sampling, manually run **Aggregate benchmark (no sampling)** with the original workflow run ID, attempt `0` for latest, and explicitly enable `publish` if desired. This uses the original benchmark code and source manifest, not moving branches. Runs created with the earlier attempt-specific plan format still need the legacy recovery workflows; GitHub reruns also use the original workflow commit. Keep the legacy workflows until no further repair of those runs is needed.
+
+Publishing replaces the latest Pages site; earlier CSVs, logs and site snapshots remain as Actions artifacts for 90 days (subject to repository retention policy). Publishing a filtered smoke run also replaces the last published site, so use `publish=false` for investigations. Source files live in `docs/`; the workflow generates `docs/data/` and deploys the entire directory via Pages Actions. Generated results are not automatically committed to Git history. Download the `site-*` artifact to preserve or commit a particular snapshot if desired.
 
 ## Source configuration
 
@@ -144,7 +148,8 @@ The model page has a filterable, readable compile/sampling/accuracy matrix, sort
 | `parameters.csv` | Per-attempt scalar statistics, reference statistics, adjusted rejection flags and errors |
 | `peer_comparisons.csv` | Paired same-OS engine and same-engine OS comparisons |
 | `excluded.csv` | All cases not selected, reasons and metadata |
-| `jobs.csv` | Setup/runner/library/compiler metadata |
+| `jobs.csv` | Setup/runner/library/compiler metadata and selected execution attempt/artifact |
+| `artifact-selection.json` | Selected shard artifacts, execution attempts, missing shards and aggregation provenance |
 | `cases/<id>.json`, `cases/<id>.csv` | Lazy per-model detail and scalar download |
 | `overview.json`, `summary.md` | Compact dashboard overview and Actions summary |
 

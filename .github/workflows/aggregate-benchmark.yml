@@ -1,0 +1,123 @@
+name: Aggregate benchmark (no sampling)
+on:
+  workflow_call:
+    inputs:
+      run_id:
+        type: string
+        required: true
+      attempt:
+        type: number
+        default: 0
+      publish:
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Benchmark workflow run ID (not job ID)
+        type: string
+        required: true
+      attempt:
+        description: Include artifacts through this attempt (0 = latest)
+        type: number
+        default: 0
+      publish:
+        description: Deploy the rebuilt site (may replace newer results)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    concurrency:
+      group: stan-benchmark-aggregation-${{ inputs.run_id }}
+      cancel-in-progress: false
+    outputs:
+      pages_artifact: ${{ steps.names.outputs.pages_artifact }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: automation
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install artifact download dependency
+        run: python -m pip install requests==2.32.5
+      - name: Collect every available shard across attempts (serial, paginated, retried)
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.run_id }}
+          ATTEMPT: ${{ inputs.attempt }}
+        run: >-
+          python automation/stanbench/artifacts.py collect --run-id "$SOURCE_RUN"
+          --attempt "$ATTEMPT" --directory collected
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.download.outputs.sha }}
+          path: source
+          persist-credentials: false
+      - name: Install the original benchmark analysis dependencies
+        working-directory: source
+        run: python -m pip install -r requirements-ci.txt
+      - name: Reconcile planned and received results; compare all platforms
+        working-directory: source
+        run: |
+          python -m stanbench.aggregate --plan ../collected/work/plan.json --artifacts ../collected/artifacts --output docs/data
+          python ../automation/stanbench/artifacts.py check-results --directory docs/data
+          cat docs/data/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Set artifact names for this aggregation attempt
+        id: names
+        run: echo "pages_artifact=github-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: source/docs/data/
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Vendor D3 locally (no runtime CDN)
+        working-directory: source
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          npm run vendor
+          npm run check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site-${{ github.run_id }}-${{ github.run_attempt }}
+          path: source/docs/
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-pages-artifact@v3
+        if: ${{ inputs.publish && github.ref_name == github.event.repository.default_branch }}
+        with:
+          name: ${{ steps.names.outputs.pages_artifact }}
+          path: source/docs
+  publish:
+    needs: collect
+    if: ${{ inputs.publish && github.ref_name == github.event.repository.default_branch }}
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: stan-benchmark-pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
+      actions: read
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy complete docs directory
+        id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          # Reuse the successful collect job's exact artifact on a publish-only retry.
+          artifact_name: ${{ needs.collect.outputs.pages_artifact }}
