@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "runs": [
+    {
+      "run_id": "47627021874",
+      "started_at": "2026-12-06T08:16:59+00:00",
+      "finished_at": "2026-12-06T11:03:40+00:00",
+      "profile": "full",
+      "attempt": 1,
+      "models": 50,
+      "received": 1350,
+      "expected": 1350,
+      "status_counts": {
+        "diagnostic_warning": 143,
+        "pass": 1172,
+        "accuracy_mismatch": 35
+      },
+      "benchmark_sha": "d6ce29bef13a5a1262042f37a615f49db25f2f7f",
+      "path": "2026/stan-benchmark-2026-12-06-run-47627021874.html",
+      "bytes": 10392611,
+      "sha256": "2d84cbf1970154f4a52c89127619683bef7cb049e44d5994f9f176a273dfed7f"
+    }
+  ]
+}
