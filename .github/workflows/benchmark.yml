@@ -155,7 +155,7 @@ jobs:
     needs: [plan, preflight, benchmark]
     if: ${{ always() && needs.plan.result == 'success' && needs.preflight.result == 'success' && !cancelled() }}
     permissions:
-      contents: read
+      contents: write  # required by the called workflow's archive publication job
       actions: read
       pages: write
       id-token: write

@@ -32,11 +32,14 @@ jobs:
   collect:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read
     concurrency:
       group: stan-benchmark-aggregation-${{ inputs.run_id }}
       cancel-in-progress: false
     outputs:
-      pages_artifact: ${{ steps.names.outputs.pages_artifact }}
+      site_artifact: ${{ steps.names.outputs.site_artifact }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,7 +75,7 @@ jobs:
           cat docs/data/summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Set artifact names for this aggregation attempt
         id: names
-        run: echo "pages_artifact=github-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+        run: echo "site_artifact=site-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: summary-${{ github.run_id }}-${{ github.run_attempt }}
@@ -88,17 +91,36 @@ jobs:
           npm install --ignore-scripts --no-audit --no-fund
           npm run vendor
           npm run check
+      - name: Build dated self-contained HTML from the original site
+        working-directory: automation
+        run: python -m stanbench.report --site ../source/docs
       - uses: actions/upload-artifact@v4
         with:
-          name: site-${{ github.run_id }}-${{ github.run_attempt }}
+          name: report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: source/docs/stan-benchmark-*.html
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.names.outputs.site_artifact }}
           path: source/docs/
           retention-days: 90
           if-no-files-found: error
-      - uses: actions/upload-pages-artifact@v3
-        if: ${{ inputs.publish && github.ref_name == github.event.repository.default_branch }}
+      - name: Install report browser validator
+        run: |
+          python -m pip install playwright==1.57.0
+          python -m playwright install --with-deps chromium
+      - name: Validate the standalone HTML via file URL with networking disabled
+        working-directory: automation
+        run: python -m stanbench.browsercheck --site ../source/docs --diagnostics ../report-test
+      - name: Preserve report validation diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.names.outputs.pages_artifact }}
-          path: source/docs
+          name: report-test-${{ github.run_id }}-${{ github.run_attempt }}
+          path: report-test/
+          if-no-files-found: ignore
+          retention-days: 30
   publish:
     needs: collect
     if: ${{ inputs.publish && github.ref_name == github.event.repository.default_branch }}
@@ -109,15 +131,34 @@ jobs:
     permissions:
       pages: write
       id-token: write
-      contents: read
+      contents: write  # publication script pushes only the archive branch
       actions: read
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: automation
+          persist-credentials: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reuse the validated site from the successful collect job
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.collect.outputs.site_artifact }}
+          path: site
+      - name: Merge the persistent dated archive (serialized with Pages deployment)
+        working-directory: automation
+        run: python -m stanbench.archive --site ../site --repo . --worktree ../archive-store
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+          path: site
       - name: Deploy complete docs directory
         id: deployment
         uses: actions/deploy-pages@v4
         with:
-          # Reuse the successful collect job's exact artifact on a publish-only retry.
-          artifact_name: ${{ needs.collect.outputs.pages_artifact }}
+          # Rebuild from the exact validated site, merging current archive history on retries.
+          artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}

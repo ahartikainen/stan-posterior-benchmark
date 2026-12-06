@@ -3,7 +3,7 @@
 Cross-platform paired performance and posterior accuracy comparisons for CmdStan,
 PyStan 3/httpstan and the rewritten PyStan 2, using PosteriorDB and ArviZ.
 
-**[Results and interactive plots](https://ahartikainen.github.io/stan-posterior-benchmark/)**
+**[Results and interactive plots](https://ahartikainen.github.io/stan-posterior-benchmark/)** · [Dated archive](https://ahartikainen.github.io/stan-posterior-benchmark/archive/) (created on first publication)
 
 ## Sources
 
@@ -79,7 +79,10 @@ at plan time; a missing, invalid or oversized reference stops the plan.
 - Timing includes sampling wall time (including warmup), extraction, analysis,
   cold build and cache-eligible build as separate phases. CmdStan has no Python
   import. Its process launch and CSV writes are part of sampling. Native timing
-  boundaries are not identical between interfaces.
+  boundaries are not identical between interfaces. The CSV metric
+  `sample_seconds_per_leapfrog` divides wall time including warmup by the number
+  of leapfrog steps recorded in retained draws. It is an approximate workload
+  proxy, not the cost of a single leapfrog step.
 
 ## Mandatory preflight
 
@@ -129,6 +132,58 @@ Raw numeric posterior and sampler-diagnostic arrays (`draws.npz`, names and
 metadata JSON) are retained separately in `draws-*` Actions artifacts for 30 days,
 with a 32 MiB uncompressed array budget per execution. They are never published to
 Pages. Shard logs and summaries have a requested 90-day retention.
+
+## Offline reports and dated archive
+
+Every completed aggregation, including `smoke` with `publish=false`, creates a
+`report-<workflow-run-id>-<attempt>` Actions artifact containing one file named
+`stan-benchmark-YYYY-MM-DD-run-<original-benchmark-run-id>.html`. The date is
+UTC and the original run ID stays stable when an experiment is recovered.
+All three website views, local D3, CSS, numerical tables, case details and exact
+provenance are embedded. Gzip-compressed data are decompressed on demand.
+Download the file and open it directly in a modern browser supporting
+`DecompressionStream` (no network, local server or external assets required).
+External source links are optional; the report itself does not fetch them.
+Numeric posterior draws remain separate Actions artifacts, not report contents.
+
+Playwright opens the report via `file://` with networking disabled, checks
+filters, sorting, model details, D3 plots and byte-identical CSV downloads.
+Failures block publication but preserve already-uploaded summary, site and
+report artifacts, plus browser diagnostic screenshots and console logs.
+Linux infrastructure CI additionally tests a synthetic report with passed,
+failed and missing results.
+
+Publishing (`publish=true`, default branch only) automatically creates or
+updates the dedicated `benchmark-archive` Git branch, then merges the complete
+archive into the Pages artifact under `docs/archive/` (served as `/archive/`).
+The branch stores only the generated `archive/` files, not a second source tree.
+A new run adds a dated HTML file and manifest entry. Recovery replaces the
+existing run's snapshot; an older attempt cannot overwrite a newer one. Smoke
+reports are never permanent entries, even if explicitly published. Existing
+archives are checksum-verified and preserved across deploys. The archive index
+links each standalone report, with dates, attempt, model count and status totals.
+
+The publication job serializes archive updates with deployment, uses a normal
+non-force Git push, and needs `contents: write` for `benchmark-archive`, as well
+as the existing Pages permissions. It never writes generated files to `main`.
+The archive is persisted before deployment, so a failed Pages deployment can
+leave a prepared snapshot on the archive branch; rerun the publish job to deploy
+it. A 90 MiB report limit and a 950 MiB assembled-site limit stop oversize
+publication rather than silently deleting historical runs. Git history retains
+previous snapshot versions. Keep the archive branch if you clean old CI runs.
+
+To test the reporting pipeline against an already-completed run without any new
+compilation or sampling, use **Aggregate benchmark (no sampling)** with its
+original run ID, attempt and `publish=false`.
+
+For local regeneration from an extracted `site-*` artifact:
+
+```sh
+python -m stanbench.report --site path/to/site
+python -m pip install playwright==1.57.0
+python -m playwright install chromium
+python -m stanbench.browsercheck --site path/to/site
+```
 
 ## CI and retries
 
