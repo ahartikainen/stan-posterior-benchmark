@@ -42,9 +42,50 @@ def header_version(path, prefix):
 def compiler_info(env):
     if os.name == "nt":
         return {"compiler": "clang-cl", "compiler_version": version_command(["clang-cl", "--version"], env),
-                "sdk_version": env.get("WindowsSDKVersion"), "msvc_version": env.get("VCToolsVersion")}
+                "sdk_version": env.get("WINDOWSSDKVERSION") or env.get("WindowsSDKVersion"),
+                "msvc_version": env.get("VCTOOLSVERSION") or env.get("VCToolsVersion")}
     cxx = env["CXX"]
     return {"compiler": cxx, "compiler_version": version_command([cxx, "--version"], env)}
+
+
+def httpstan_windows_runtime(env, tested, activate):
+    """Reuse the wheel CI's verified tools in the benchmark worker environment.
+
+    Git Bash may put its POSIX link.exe before MSVC on PATH, even when
+    INCLUDE and LIB are set. httpstan trusts such a partially activated
+    environment. Re-activate using the fork's own helper, then prioritize
+    and check the exact tools used for the successful wheel build.
+    """
+    clean = {key.upper(): value for key, value in env.items()}
+    # The paired Windows profile is explicitly the installed toolchain.
+    for key in ("HTTPSTAN_TOOLCHAIN_DIR", "HTTPSTAN_WINDOWS_CXX"):
+        clean.pop(key, None)
+    activated = activate("clang-cl", clean)
+    if not activated.get("INCLUDE") or not activated.get("LIB"):
+        raise RuntimeError("httpstan runtime activation did not supply INCLUDE and LIB")
+    msvc = Path(tested["VCToolsInstallDir"]).resolve(strict=True)
+    if Path(activated["VCTOOLSINSTALLDIR"]).resolve(strict=True) != msvc:
+        raise RuntimeError("httpstan runtime MSVC differs from the wheel build")
+    if activated.get("WINDOWSSDKVERSION", "").rstrip("\\/") != tested["WindowsSDKVersion"].rstrip("\\/"):
+        raise RuntimeError("httpstan runtime SDK differs from the wheel build")
+    tools = {name: Path(tested["tools"][name]).resolve(strict=True)
+             for name in ("clang-cl", "cl", "link", "lib")}
+    for name in ("cl", "link", "lib"):
+        if not tools[name].is_file() or not tools[name].is_relative_to(msvc):
+            raise RuntimeError(f"httpstan wheel CI {name}.exe is not inside the MSVC toolchain: {tools[name]}")
+    if not tools["clang-cl"].is_file():
+        raise RuntimeError("httpstan wheel CI clang-cl.exe is missing")
+    directories = list(dict.fromkeys(str(path.parent) for path in tools.values()))
+    activated["PATH"] = os.pathsep.join([*directories, activated["PATH"]])
+    for name, expected in tools.items():
+        found = shutil.which(name + ".exe", path=activated["PATH"])
+        if not found or Path(found).resolve() != expected:
+            raise RuntimeError(f"httpstan runtime {name}.exe resolved to {found}; expected {expected}")
+    # setup_engine.main serializes these environment changes for the paired
+    # runner. Do not mutate the controller or another engine's environment.
+    env.clear()
+    env.update(activated)
+    return {name: str(path) for name, path in tools.items()}
 
 
 def prepare_engine(plan, engine, work, jobs, env, plan_directory=None):
@@ -129,6 +170,12 @@ def prepare_engine(plan, engine, work, jobs, env, plan_directory=None):
                        stanc_sha256=sha256(source / "httpstan" / f"stanc{exe}"))
         if win:
             details["httpstan_build"] = read_json(source / "httpstan/windows-build.json")
+            if plan.get("paired"):
+                from httpstan._toolchain import official_environment
+
+                tested = read_json(source / "windows-logs/toolchain.json")
+                details["runtime_tools"] = httpstan_windows_runtime(env, tested, official_environment)
+                print(f'httpstan verified runtime linker: {details["runtime_tools"]["link"]}', flush=True)
     elif engine == "cmdstan":
         install_s = time.perf_counter() - start
         start = time.perf_counter()
